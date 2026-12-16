@@ -1,0 +1,82 @@
+# TaskD backend : base PostgreSQL + identity-service + offer-service
+# Backend seul (depuis ce dossier) :   docker compose up -d --build
+# Backend + frontend (depuis D:\TaskD) : voir ../docker-compose.yml
+# Tout arrêter :    docker compose down
+# Voir les logs :   docker compose logs -f
+name: taskd
+
+services:
+  # ---------- Base de données ----------
+  postgres:
+    image: postgres:18-alpine
+    # POSTGRES_PASSWORD est lu dans le .env d'identity-service (aucun secret écrit ici)
+    env_file: ./identity-service/.env
+    environment:
+      POSTGRES_USER: taskd
+      POSTGRES_DB: taskd
+    ports:
+      - "5432:5432"   # pour DBeaver, pgAdmin... (retirer si inutile)
+    volumes:
+      # Données persistantes (depuis PostgreSQL 18 : /var/lib/postgresql, pas .../data)
+      - taskd-pgdata:/var/lib/postgresql
+      # Script de premier démarrage + migrations + données de dev, en lecture seule
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+      - ./identity-service/migrations:/taskd/migrations:ro
+      - ./offer-service/db-seeds:/taskd/seeds:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskd -d taskd"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------- identity-service : comptes, sessions, CV ----------
+  identity-service:
+    build: ./identity-service
+    env_file: ./identity-service/.env
+    environment:
+      PORT: 3000
+      DB_HOST: postgres            # remplace "localhost" dans DATABASE_URL
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  # ---------- offer-service : offres, tâches, fichiers, candidatures ----------
+  offer-service:
+    build: ./offer-service
+    env_file: ./offer-service/.env
+    environment:
+      PORT: 3002
+      DB_HOST: postgres
+      # Dans Docker, identity-service est joignable par son nom de service
+      IDENTITY_SERVICE_URL: http://identity-service:3000
+      FILE_STORAGE_DIR: /app/storage
+    ports:
+      - "3002:3002"
+    volumes:
+      - taskd-files:/app/storage   # pièces jointes persistantes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3002/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  taskd-pgdata:
+  taskd-files:

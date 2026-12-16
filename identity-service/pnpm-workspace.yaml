@@ -1,0 +1,3 @@
+allowBuilds:
+  # Télémétrie de swagger-ui : inutile pour le projet, on la bloque
+  '@scarf/scarf': false

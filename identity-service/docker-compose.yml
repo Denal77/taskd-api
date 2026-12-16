@@ -1,0 +1,62 @@
+# Lance la base PostgreSQL de développement dans un conteneur Docker
+services:
+  # Nom du service, utilisé dans les commandes "docker compose"
+  postgres:
+    # Image officielle PostgreSQL 18, variante alpine (légère)
+    image: postgres:18-alpine
+    # Nom fixe du conteneur, plus facile à retrouver dans Docker Desktop
+    container_name: taskd-postgres
+    # Variables lues par l'image au PREMIER démarrage pour créer la base
+    environment:
+      # Utilisateur administrateur de la base
+      POSTGRES_USER: taskd
+      # Mot de passe lu dans le fichier .env (jamais écrit en dur ici)
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Nom de la base créée automatiquement
+      POSTGRES_DB: taskd
+    # Expose le port 5432 du conteneur sur le port 5432 de ton PC
+    ports:
+      - "5432:5432"
+    volumes:
+      # Données persistantes. ATTENTION : depuis PostgreSQL 18, on monte /var/lib/postgresql
+      # (et plus /var/lib/postgresql/data), sinon le conteneur refuse de démarrer
+      - taskd-pgdata:/var/lib/postgresql
+      # Les migrations de l'équipe base de données, en lecture seule (:ro)
+      # Au premier démarrage, PostgreSQL exécute ces fichiers .sql par ordre alphabétique
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    # Docker vérifie toutes les 5 s que la base répond
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskd -d taskd"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Base de TEST jetable, utilisée seulement par "pnpm test:e2e" (CDC §9.3).
+  postgres-test:
+    # Même image que la base de développement : les tests tournent dans les mêmes conditions.
+    image: postgres:18-alpine
+    container_name: taskd-postgres-test
+    environment:
+      POSTGRES_USER: taskd
+      # Mot de passe de test, sans valeur réelle (la base est détruite à chaque arrêt).
+      POSTGRES_PASSWORD: test-only
+      # Le nom finit par _test : le garde-fou des tests refuse de vider une autre base.
+      POSTGRES_DB: taskd_test
+    # Port 5433 sur ton PC, pour ne pas entrer en conflit avec la base de dev (5432).
+    ports:
+      - "5433:5432"
+    # tmpfs : données en mémoire vive. Chaque redémarrage repart d'une base neuve, migrations rejouées.
+    tmpfs:
+      - /var/lib/postgresql
+    volumes:
+      # Les mêmes migrations, en lecture seule.
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskd -d taskd_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      
+# Déclare le volume nommé utilisé plus haut (stocké par Docker, survit à l'arrêt du conteneur)
+volumes:
+  taskd-pgdata:

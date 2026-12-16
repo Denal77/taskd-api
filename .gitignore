@@ -1,0 +1,17 @@
+# Dépôt taskd-api : règles communes aux deux services
+# (chaque service garde aussi son propre .gitignore)
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+storage/
+storage-test/
+
+# Secrets : JAMAIS dans Git (seuls les .env.example sont versionnés)
+.env
+.env.test
+.env.local
+
+# Éditeur et système
+.DS_Store
+Thumbs.db

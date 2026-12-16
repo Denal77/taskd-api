@@ -1,0 +1,16 @@
+# Dépendances installées par pnpm : elles se réinstallent avec "pnpm install"
+node_modules/
+# Code compilé : il se régénère avec "pnpm build"
+dist/
+# Rapports de couverture des tests : ils se régénèrent
+coverage/
+# Secrets locaux : JAMAIS dans Git (CDC §13.3, Secrets)
+.env
+# Cache de compilation incrémentale de TypeScript
+*.tsbuildinfo
+.env.test
+# Variables de la base de test locale
+.env.test
+# Pièces jointes stockées localement (US-12) : jamais dans Git
+storage/
+storage-test/
