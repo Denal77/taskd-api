@@ -1,0 +1,185 @@
+name: Pipeline backend
+
+# Adapté du kit taskd-kit-ci pour 2 services (identity-service, offer-service).
+# Pull request vers develop ou main : "check" vérifie, rien n'est déployé.
+# Push sur develop : check puis déploiement dev. Push sur main : check puis déploiement prod.
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PNPM_VERSION: 12.26.0
+
+jobs:
+  prerequisites:
+    name: prérequis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Prerequisites (deploy.env, Dockerfiles, Compose, secrets)
+        run: bash deploy/deploy.sh check
+
+  check:
+    name: check ${{ matrix.service }}
+    needs: prerequisites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [identity-service, offer-service]
+    defaults:
+      run:
+        working-directory: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: ${{ matrix.service }}/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm exec tsc --noEmit -p tsconfig.json
+      - name: Unit tests
+        run: pnpm test
+      # Couverture : avertissement seulement pour l'instant (objectif du guide : 80 / 75 / 80)
+      - name: Coverage (non bloquant)
+        continue-on-error: true
+        run: pnpm test:cov
+      - name: Build
+        run: pnpm build
+      - name: Build Docker image without pushing
+        run: docker build --tag "taskd-check-${{ matrix.service }}:ci" .
+
+  deploy:
+    name: deploy
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-backend-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute deployment values
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then TARGET_ENV="prod"; else TARGET_ENV="dev"; fi
+          bash deploy/deploy.sh export "$TARGET_ENV" >> "$GITHUB_ENV"
+          source <(bash deploy/deploy.sh export "$TARGET_ENV")
+          echo "IDENTITY_IMAGE=${GROUPE}-identity-${TARGET_ENV}:${COMMIT_SHA:0:7}" >> "$GITHUB_ENV"
+          echo "OFFER_IMAGE=${GROUPE}-offer-${TARGET_ENV}:${COMMIT_SHA:0:7}" >> "$GITHUB_ENV"
+
+      - name: Prepare SSH access and secrets
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DB_PASSWORD_DEV: ${{ secrets.DB_PASSWORD_DEV }}
+          DB_PASSWORD_PROD: ${{ secrets.DB_PASSWORD_PROD }}
+          JWT_SECRET_DEV: ${{ secrets.JWT_SECRET_DEV }}
+          JWT_SECRET_PROD: ${{ secrets.JWT_SECRET_PROD }}
+          INTERNAL_SERVICE_TOKEN_DEV: ${{ secrets.INTERNAL_SERVICE_TOKEN_DEV }}
+          INTERNAL_SERVICE_TOKEN_PROD: ${{ secrets.INTERNAL_SERVICE_TOKEN_PROD }}
+          FILE_URL_SECRET_DEV: ${{ secrets.FILE_URL_SECRET_DEV }}
+          FILE_URL_SECRET_PROD: ${{ secrets.FILE_URL_SECRET_PROD }}
+        run: |
+          for name in SSH_PRIVATE_KEY SSH_HOST SSH_USER; do
+            [[ -n "${!name}" ]] || { echo "::error::Le secret $name est absent (Settings, Secrets and variables, Actions)"; exit 1; }
+          done
+          SUFFIX=$([[ "$TARGET_ENV" == "prod" ]] && echo PROD || echo DEV)
+          for base in DB_PASSWORD JWT_SECRET INTERNAL_SERVICE_TOKEN FILE_URL_SECRET; do
+            name="${base}_${SUFFIX}"
+            [[ -n "${!name}" ]] || { echo "::error::Le secret $name est absent"; exit 1; }
+            [[ "${!name}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::$name ne doit contenir que des lettres, des chiffres, - ou _"; exit 1; }
+          done
+          DB_PASSWORD_NAME="DB_PASSWORD_${SUFFIX}"; DB_PASSWORD="${!DB_PASSWORD_NAME}"
+          JWT_NAME="JWT_SECRET_${SUFFIX}"; INTERNAL_NAME="INTERNAL_SERVICE_TOKEN_${SUFFIX}"; FILE_NAME="FILE_URL_SECRET_${SUFFIX}"
+          for name in "$JWT_NAME" "$INTERNAL_NAME" "$FILE_NAME"; do
+            value="${!name}"
+            [[ ${#value} -ge 32 ]] || { echo "::error::$name doit contenir au moins 32 caractères"; exit 1; }
+          done
+
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          {
+            echo "Host target"
+            echo "  HostName $SSH_HOST"
+            echo "  User $SSH_USER"
+            echo "  IdentityFile ~/.ssh/id_deploy"
+            echo "  BatchMode yes"
+            echo "  StrictHostKeyChecking accept-new"
+            echo "  ControlMaster auto"
+            echo "  ControlPath ~/.ssh/cm-%r@%h:%p"
+            echo "  ControlPersist 60"
+            echo "  ConnectTimeout 15"
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+          # Fichier .env distant (jamais écrit dans le dépôt). Partagé par db, identity-service et offer-service.
+          # COOKIE_SECURE=false tant que le site est servi en HTTP (à passer à true avec HTTPS).
+          {
+            echo "NODE_ENV=production"
+            echo "COOKIE_SECURE=false"
+            echo "POSTGRES_USER=taskd"
+            echo "POSTGRES_DB=taskd"
+            echo "POSTGRES_PASSWORD=${DB_PASSWORD}"
+            echo "DATABASE_URL=postgresql://taskd:${DB_PASSWORD}@db:5432/taskd"
+            echo "FRONTEND_URL=http://${SSH_HOST}:${FRONT_PORT}"
+            echo "JWT_SECRET=${!JWT_NAME}"
+            echo "INTERNAL_SERVICE_TOKEN=${!INTERNAL_NAME}"
+            echo "FILE_URL_SECRET=${!FILE_NAME}"
+          } > "$RUNNER_TEMP/remote.env"
+          chmod 600 "$RUNNER_TEMP/remote.env"
+
+      - name: Build images
+        run: |
+          docker build --tag "$IDENTITY_IMAGE" identity-service
+          docker build --tag "$OFFER_IMAGE" offer-service
+
+      - name: Send images and files to the server
+        run: |
+          ssh target "mkdir -p ~/$REMOTE_DIR/db-init ~/$REMOTE_DIR/migrations ~/$REMOTE_DIR/seeds"
+          docker save "$IDENTITY_IMAGE" "$OFFER_IMAGE" | gzip | ssh target "gunzip | docker load"
+          scp deploy/compose.yml deploy/deploy.sh deploy/deploy.env "target:~/$REMOTE_DIR/"
+          scp docker/postgres-init/*.sh "target:~/$REMOTE_DIR/db-init/"
+          scp identity-service/migrations/*.sql "target:~/$REMOTE_DIR/migrations/"
+          scp offer-service/db-seeds/*.sql "target:~/$REMOTE_DIR/seeds/"
+          ssh target "umask 077 && cat > ~/$REMOTE_DIR/.env" < "$RUNNER_TEMP/remote.env"
+
+      - name: Back up (prod), deploy and check health on the server
+        run: ssh target "cd ~/$REMOTE_DIR && bash ./deploy.sh remote '$TARGET_ENV' '$IDENTITY_IMAGE' '$OFFER_IMAGE'"
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          {
+            echo "### Déploiement backend ${TARGET_ENV}"
+            echo "- Projet : \`${PROJECT}\` (réseau \`${NETWORK}\`)"
+            echo "- Images : \`${IDENTITY_IMAGE}\`, \`${OFFER_IMAGE}\`"
+            echo "- Commit : \`${GITHUB_SHA:0:7}\`"
+            echo "- Résultat : ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"

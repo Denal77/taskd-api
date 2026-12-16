@@ -7,8 +7,10 @@ import { SESSION_COOKIE, SESSION_MAX_AGE_DAYS } from './auth.constants.js';
 export const sessionCookieOptions: CookieOptions = {
   // Inaccessible au JavaScript de la page : un script piégé ne peut pas le voler
   httpOnly: true,
-  // Envoyé seulement en HTTPS (les navigateurs acceptent aussi http://localhost)
-  secure: true,
+  // Envoyé seulement en HTTPS (les navigateurs acceptent aussi http://localhost).
+  // COOKIE_SECURE=false uniquement pour un serveur servi en HTTP (déploiement sans HTTPS) ;
+  // sinon le navigateur refuse le cookie et la connexion est impossible. À retirer avec HTTPS.
+  secure: process.env.COOKIE_SECURE !== 'false',
   // Non envoyé par les requêtes de modification venant d'un autre site
   sameSite: 'lax',
   // Valable pour toutes les routes de l'API

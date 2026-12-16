@@ -1,0 +1,74 @@
+# Stack backend TaskD sur le serveur : base + identity-service + offer-service.
+# Aucun port publié : le front du même environnement les joint par le réseau ${NETWORK}.
+# Les images et le réseau sont fournis par deploy.sh (pipeline) ; le .env est écrit par le pipeline.
+services:
+  db:
+    image: postgres:18-alpine
+    env_file: .env
+    volumes:
+      - db-data:/var/lib/postgresql
+      # Premier démarrage (volume vide) : migrations d'identity-service puis données de référence
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+      - ./migrations:/taskd/migrations:ro
+      - ./seeds:/taskd/seeds:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  identity-service:
+    image: "${IDENTITY_IMAGE:?IDENTITY_IMAGE est fourni par le pipeline}"
+    env_file: .env
+    environment:
+      PORT: 3000
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      default:
+      shared:
+        aliases: [identity-service]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  offer-service:
+    image: "${OFFER_IMAGE:?OFFER_IMAGE est fourni par le pipeline}"
+    env_file: .env
+    environment:
+      PORT: 3002
+      IDENTITY_SERVICE_URL: http://identity-service:3000
+      FILE_STORAGE_DIR: /app/storage
+    volumes:
+      - files:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+    networks:
+      default:
+      shared:
+        aliases: [offer-service]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3002/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+networks:
+  shared:
+    name: "${NETWORK:?NETWORK est fourni par deploy.sh}"
+    external: true
+
+volumes:
+  db-data:
+  files:
