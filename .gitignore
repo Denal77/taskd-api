@@ -4,8 +4,8 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
-storage/
-storage-test/
+*/storage/
+*/storage-test/
 
 # Secrets : JAMAIS dans Git (seuls les .env.example sont versionnés)
 .env

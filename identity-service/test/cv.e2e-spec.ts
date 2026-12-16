@@ -65,7 +65,7 @@ describe('US-08 - Create a CV', () => {
     return (cookie ?? '').split(';')[0] ?? '';
   };
 
-  const save = (cookie: string, body: unknown) =>
+  const save = (cookie: string, body: object) =>
     request(app.getHttpServer())
       .put('/api/v1/me/cv')
       .set('Cookie', cookie)
