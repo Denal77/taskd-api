@@ -12,5 +12,5 @@ coverage/
 # Variables de la base de test locale
 .env.test
 # Pièces jointes stockées localement (US-12) : jamais dans Git
-storage/
-storage-test/
+/storage/
+/storage-test/

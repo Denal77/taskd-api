@@ -1,8 +1,9 @@
 -- =====================================================================
--- DONNÉES DE DÉVELOPPEMENT UNIQUEMENT (décision 3A de la tâche 5b).
+-- RÉFÉRENTIEL DE COMPÉTENCES INITIAL (décision 3A de la tâche 5b).
 -- Référentiel de compétences provisoire, pour tester l'étape 3 (US-13).
 -- À REMPLACER par le référentiel géré par l'administrateur (US-51).
--- Ne jamais exécuter en production.
+-- Chargé aussi en production (décision du 16/12/2026) : sans compétence,
+-- aucune tâche ne peut être créée tant que l'écran admin (US-51) n'existe pas.
 -- Rejouable sans risque : une compétence déjà présente (même nom, sans
 -- tenir compte des majuscules) n'est pas insérée une seconde fois.
 -- =====================================================================
